@@ -1,0 +1,1101 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Internet Explorer Adventure - ภารกิจนักสืบโลกอินเทอร์เน็ต</title>
+  
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  
+  <!-- React & ReactDOM CDN -->
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+  
+  <!-- Babel compiler CDN (สำหรับแปลง JSX ในเบราว์เซอร์) -->
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <!-- Google Fonts (Noto Sans Thai) -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Thai:wght@300;400;500;700;900&display=swap" rel="stylesheet">
+
+  <style>
+    body {
+      font-family: 'Noto Sans Thai', sans-serif;
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      position: fixed;
+      top: 0;
+      left: 0;
+      touch-action: none;
+      background-color: #0f172a;
+    }
+    /* คลาสพิเศษอนุญาตให้สกロールเฉพาะบางคอมโพเนนต์ */
+    .allow-scroll {
+      overflow-y: auto !important;
+      touch-action: pan-y !important;
+    }
+    /* ป้องกันการคลุมดำเลือกข้อความในหน้าจอเดินเกม */
+    .no-select {
+      user-select: none;
+      -webkit-user-select: none;
+    }
+  </style>
+</head>
+<body>
+
+  <div id="root"></div>
+
+  <!-- โหลด Firebase SDKs ก่อนเขียนสคริปต์ React -->
+  <script type="importmap">
+    {
+      "imports": {
+        "firebase/app": "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js",
+        "firebase/auth": "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js",
+        "firebase/firestore": "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js"
+      }
+    }
+  </script>
+
+  <script type="text/babel" data-type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged, setPersistence, browserSessionPersistence } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import { getFirestore, collection, onSnapshot, doc, setDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+    const { useState, useEffect, useCallback, useRef } = React;
+
+    // --- ตั้งค่า Firebase ---
+    let app, auth, db;
+    const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+
+    if (typeof __firebase_config !== 'undefined' && __firebase_config) {
+      try {
+        const firebaseConfig = JSON.parse(__firebase_config);
+        app = initializeApp(firebaseConfig);
+        auth = getAuth(app);
+        db = getFirestore(app);
+      } catch (e) {
+        console.error("Firebase initialization failed:", e);
+      }
+    }
+
+    // --- ฟังก์ชันจำแนก ID ผู้เล่นเฉพาะเซสชัน เพื่อแก้ปัญหาเปิดสองหน้าจอบนเบราว์เซอร์เดียวกัน ---
+    const getPlayerId = () => {
+      let pid = sessionStorage.getItem('ie_adventure_player_id');
+      if (!pid) {
+        pid = 'player_' + Math.random().toString(36).substring(2, 11);
+        sessionStorage.setItem('ie_adventure_player_id', pid);
+      }
+      return pid;
+    };
+
+    // --- ข้อมูลจำลองตัวละครและห้อง ---
+    const CHARACTERS = [
+      { id: 'girl', name: 'นักสำรวจ', emoji: '👧' },
+      { id: 'boy', name: 'นักผจญภัย', emoji: '👦' },
+      { id: 'robot', name: 'หุ่นยนต์ AI', emoji: '🤖' },
+      { id: 'panda', name: 'แพนด้า', emoji: '🐼' },
+      { id: 'fox', name: 'จิ้งจอก', emoji: '🦊' },
+      { id: 'cat', name: 'แมว', emoji: '🐱' },
+      { id: 'owl', name: 'นกฮูก', emoji: '🦉' },
+      { id: 'penguin', name: 'เพนกวิน', emoji: '🐧' },
+    ];
+    const ROOMS = ['D1', 'D2', 'D3', 'D4', 'D5', 'D6', 'D7', 'D8', 'D9'];
+
+    // --- แผนที่ฐาน ---
+    const MAP_LAYOUTS = [
+      [ [1,1,1,1,1,1,1,1,1,1], [1,0,0,0,0,0,0,0,3,1], [1,0,0,0,0,1,1,0,0,1], [1,0,0,0,0,1,2,0,0,1], [1,1,1,0,0,1,0,0,0,1], [1,0,0,0,0,0,0,0,0,1], [1,0,0,0,1,1,1,0,0,1], [1,0,0,0,0,0,0,0,0,1], [1,1,1,1,1,1,1,1,1,1] ],
+      [ [1,1,1,1,1,1,1,1,1,1], [1,0,0,1,0,0,0,1,0,1], [1,0,0,1,0,2,0,1,0,1], [1,0,0,0,0,0,0,0,0,1], [1,1,1,1,0,0,1,1,1,1], [1,0,0,0,0,0,0,0,0,1], [1,0,1,1,1,1,1,1,0,1], [1,0,0,0,0,0,0,0,0,1], [1,1,1,1,1,1,1,1,1,1] ],
+      [ [1,1,1,1,1,1,1,1,1,1], [1,0,0,0,0,0,0,0,0,1], [1,0,1,1,1,1,1,1,0,1], [1,0,1,0,0,0,0,1,0,1], [1,0,0,0,2,0,0,1,0,1], [1,0,1,0,0,0,0,1,0,1], [1,0,1,1,1,1,1,1,0,1], [1,0,0,0,0,0,0,0,0,1], [1,1,1,1,1,1,1,1,1,1] ]
+    ];
+
+    // --- 30 สถานการณ์จัดเต็ม ---
+    const STAGES_CONFIG = [
+      { stage: 1, type: 'search', npcName: 'ศาสตราจารย์ AI', emoji: '👨‍🏫', hasItem: true, intro: 'ฉันทำสมุดจดหาย ลองเดินหาให้หน่อย! ...เยี่ยมมาก! ทีนี้ช่วยฉันค้นหา "ประเทศไทยมีกี่จังหวัด" หน่อยสิ', task: 'ค้นหาข้อมูล: จังหวัดในไทย', keywords: ['ไทย', 'จังหวัด'], success: 'ประเทศไทยมี 77 จังหวัด' },
+      { stage: 2, type: 'choice', npcName: 'นักเรียน', emoji: '👦', hasItem: false, intro: 'พี่ครับ! ผมอ่านเจอข่าวบอกว่า "ช้างบินได้" พี่ว่าเว็บไซต์ไหนน่าเชื่อถือที่สุด?', task: 'เช็คข่าวปลอม', choices: [ { text: 'เว็บเรื่องตลก: ช้างไทยบินได้ด้วยหูยาว แชร์ด่วน', isCorrect: false }, { text: 'เว็บสารคดีสัตว์: ช้างกระดูกใหญ่บินไม่ได้', isCorrect: true }, { text: 'เว็บบล็อกส่วนตัว: ตำนานช้างมีปีก', isCorrect: false } ], success: 'ขอบคุณครับ เกือบเชื่อข่าวปลอมแล้ว!' },
+      { stage: 3, type: 'search', npcName: 'แมว', emoji: '🐱', hasItem: false, intro: 'เมี๊ยว~ ฉันจะจัดปาร์ตี้ให้เพื่อนแพนด้า "แพนด้ากินอะไรเป็นอาหาร" ค้นให้หน่อยสิ', task: 'ค้นหาข้อมูล: อาหาร แพนด้า', keywords: ['แพนด้า', 'อาหาร'], success: 'อาหารหลักของแพนด้าคือ ไผ่ (Bamboo)' },
+      { stage: 4, type: 'choice', npcName: 'คุณยาย', emoji: '👵', hasItem: false, intro: 'ยายได้ SMS ว่า "ยินดีด้วยคุณได้เน็ตฟรี 100GB กดลิงก์รับสิทธิ์" ยายควรทำอย่างไรดี?', task: 'ภัยคุกคาม: Phishing SMS', choices: [ { text: 'กดลิงก์ทันที ของฟรีใครๆ ก็ชอบ', isCorrect: false }, { text: 'ลบข้อความทิ้ง ไม่กดลิงก์ นี่คือมิจฉาชีพ', isCorrect: true }, { text: 'ส่งต่อให้เพื่อนๆ จะได้เน็ตฟรีด้วยกัน', isCorrect: false } ], success: 'เกือบโดนหลอกดูดข้อมูลซะแล้ว!' },
+      { stage: 5, type: 'search', npcName: 'คุณปู่', emoji: '👴', hasItem: false, intro: 'ปู่จะเข้าเว็บกระทรวงสาธารณสุข "นามสกุลเว็บไซต์ของหน่วยงานรัฐบาลไทย" คืออะไร?', task: 'ค้นหาโดเมน: เว็บไซต์รัฐบาล', keywords: ['รัฐบาล', 'เว็บ'], success: 'โดเมนคือ .go.th (Government)' },
+      { stage: 6, type: 'choice', npcName: 'เกมเมอร์', emoji: '🎮', hasItem: false, intro: 'ในเกมมีคนแปลกหน้าทักมาบอก "ขอรหัสผ่านหน่อย เดี๋ยวเติมเกมให้ฟรี" เอาไงดี?', task: 'ภัยคุกคาม: หลอกขอรหัส', choices: [ { text: 'รีบให้เลย จะได้เหรียญมาใช้ฟรี', isCorrect: false }, { text: 'ไม่ให้ รหัสผ่านเป็นความลับห้ามบอกใคร', isCorrect: true }, { text: 'บอกรหัสให้ไปครึ่งนึงก่อน', isCorrect: false } ], success: 'ถูกต้อง! รหัสผ่านห้ามแจกเด็ดขาด' },
+      { stage: 7, type: 'search', npcName: 'จิ้งจอก', emoji: '🦊', hasItem: false, intro: 'ฉันมีรูปดอกไม้แต่ไม่รู้ชื่อพันธุ์ "วิธีค้นหาข้อมูลจากรูปภาพ" ต้องทำยังไง?', task: 'ค้นหารูป: ด้วยรูปภาพ', keywords: ['รูป', 'ค้นหา'], success: 'ใช้ฟีเจอร์ ค้นหาด้วยรูปภาพ (Reverse Image Search)' },
+      { stage: 8, type: 'choice', npcName: 'นักเรียน', emoji: '👦', hasItem: false, intro: 'อยากเอารูปจากเน็ตที่มีลายน้ำมาทำรายงาน แบบนี้ทำได้ไหมนะ?', task: 'ลิขสิทธิ์ภาพถ่าย', choices: [ { text: 'ใช้แอปแต่งรูปลบลายน้ำออกเลย', isCorrect: false }, { text: 'เอามาใช้เลยแค่อ้างอิงชื่อเว็บ', isCorrect: false }, { text: 'หาเว็บแจกภาพฟรี (Stock Photo) หรือขออนุญาต', isCorrect: true } ], success: 'ดีนะที่ไม่ละเมิดลิขสิทธิ์คนอื่น!' },
+      { stage: 9, type: 'search', npcName: 'นักดับเพลิง', emoji: '👨‍🚒', hasItem: false, intro: 'ช่วยด้วย! "เบอร์โทรแจ้งเหตุไฟไหม้" คือเบอร์อะไร รีบค้นให้ที!', task: 'ค้นหาข้อมูล: เบอร์โทรฉุกเฉิน', keywords: ['ไฟไหม้', 'เบอร์'], success: 'เบอร์แจ้งเหตุไฟไหม้คือ 199' },
+      { stage: 10, type: 'choice', npcName: 'คุณยาย', emoji: '👵', hasItem: false, intro: 'ยายอ่านเจอไลน์บอก "น้ำมะนาวโซดารักษามะเร็งได้ 100%" ยายควรแชร์ไหม?', task: 'ข่าวปลอมสุขภาพ', choices: [ { text: 'แชร์ให้ลูกหลานทุกคนอ่าน', isCorrect: false }, { text: 'อย่าเพิ่งเชื่อ ตรวจสอบกับเว็บชัวร์ก่อนแชร์', isCorrect: true }, { text: 'ลองทำดื่มเองเลย', isCorrect: false } ], success: 'ยายจะไม่แชร์ข้อมูลมั่วๆ แล้ว' },
+      { stage: 11, type: 'search', npcName: 'แพนด้า', emoji: '🐼', hasItem: false, intro: 'เเถียงกับเพื่อนอยู่ ช่วยหาข้อมูลหน่อย "สัตว์ที่ใหญ่ที่สุดในโลก" คือตัวอะไร?', task: 'ค้นหาข้อมูล: สัตว์ที่ใหญ่ที่สุด', keywords: ['สัตว์', 'ใหญ่ที่สุด'], success: 'สัตว์ที่ใหญ่ที่สุดในโลกคือ วาฬสีน้ำเงิน (Blue Whale)' },
+      { stage: 12, type: 'choice', npcName: 'เพนกวิน', emoji: '🐧', hasItem: false, intro: 'โดนเพื่อนล้อเลียนรูปร่างในแชทกลุ่ม (Cyberbullying) ฉันควรทำยังไงดี เศร้ามาก', task: 'รับมือ Cyberbullying', choices: [ { text: 'แคปจอเก็บหลักฐาน บล็อก และปรึกษาผู้ใหญ่', isCorrect: true }, { text: 'ด่ากลับให้เจ็บกว่า', isCorrect: false }, { text: 'ประจานกลับในโพสต์ตัวเอง', isCorrect: false } ], success: 'ฉันจะบล็อกพวกเขาและไปคุยกับครู' },
+      { stage: 13, type: 'search', npcName: 'แพนด้า', emoji: '🐼', hasItem: false, intro: 'อยากได้รูปไปทำสไลด์แบบไม่มีฉากหลัง "วิธีค้นหารูปพื้นหลังโปร่งใส" ต้องพิมพ์คำว่าอะไรต่อท้าย?', task: 'ค้นหารูป: พื้นหลังโปร่งใส', keywords: ['โปร่งใส', 'พื้นหลัง'], success: 'เพิ่มคำว่า PNG หรือ "พื้นหลังโปร่งใส" ต่อท้าย' },
+      { stage: 14, type: 'choice', npcName: 'หุ่นยนต์', emoji: '🤖', hasItem: false, intro: 'อยู่ๆ ก็มีหน้าต่างเด้งบนเว็บว่า "คอมของคุณติดไวรัส! คลิกที่นี่เพื่อสแกนด่วน" เอาไงดี?', task: 'ภัยคุกคาม: Scareware', choices: [ { text: 'รีบกดคลิกเพื่อสแกนไวรัสทันที', isCorrect: false }, { text: 'ปิดหน้าต่างหรือแท็บนั้นทิ้งไปเลย มันคือโฆษณาหลอกลวง', isCorrect: true }, { text: 'กรอกอีเมลเพื่อรับแอนตี้ไวรัส', isCorrect: false } ], success: 'เกือบโดนหลอกให้โหลดไวรัสของจริงซะแล้ว!' },
+      { stage: 15, type: 'search', npcName: 'ชาวบ้าน', emoji: '🧑🏽‍🌾', hasItem: false, intro: 'พรุ่งนี้จะมีพายุไหม? "เว็บไซต์พยากรณ์อากาศที่เป็นทางการของไทย" คือเว็บอะไร?', task: 'ค้นหาเว็บไซต์: พยากรณ์อากาศ', keywords: ['พยากรณ์', 'อากาศ'], success: 'เว็บไซต์ กรมอุตุนิยมวิทยา (tmd.go.th)' },
+      { stage: 16, type: 'choice', npcName: 'จิ้งจอก', emoji: '🦊', hasItem: false, intro: 'มานั่งร้านกาแฟ มี Wi-Fi ฟรีแบบไม่มีรหัสผ่าน ฉันควรใช้โอนเงินผ่านแอปธนาคารไหม?', task: 'ภัยคุกคาม: Wi-Fi สาธารณะ', choices: [ { text: 'ใช้เลย เน็ตฟรีแรงดี', isCorrect: false }, { text: 'ไม่ควรใช้ทำธุรกรรมการเงิน เสี่ยงโดนดักจับข้อมูล', isCorrect: true }, { text: 'ใช้ได้ถ้าเราใส่รหัสผ่านแอปธนาคาร', isCorrect: false } ], success: 'ใช้เน็ตมือถือตัวเองปลอดภัยที่สุดเวลาโอนเงิน!' },
+      { stage: 17, type: 'search', npcName: 'ศาสตราจารย์ AI', emoji: '👨‍🏫', hasItem: false, intro: 'มูลนิธิช่วยเหลือเด็ก "นามสกุลเว็บไซต์ขององค์กรไม่แสวงหาผลกำไร" คืออะไร?', task: 'ค้นหาโดเมน: องค์กรไม่แสวงหาผลกำไร', keywords: ['องค์กร', 'กำไร'], success: 'โดเมนคือ .org หรือ .or.th (Organization)' },
+      { stage: 18, type: 'choice', npcName: 'นักเรียน', emoji: '👦', hasItem: false, intro: 'เพิ่งได้ตั๋วคอนเสิร์ต ถ่ายรูปโชว์บาร์โค้ดบนตั๋วลงโซเชียลเลยดีไหม?', task: 'การเปิดเผยข้อมูลส่วนตัว', choices: [ { text: 'ดีสิ เพื่อนจะได้อิจฉา', isCorrect: false }, { text: 'ถ่ายแค่ซองตั๋วก็พอ', isCorrect: false }, { text: 'ไม่ดี คนอื่นอาจก็อปปี้บาร์โค้ดไปสวมรอยใช้', isCorrect: true } ], success: 'เกือบอดดูคอนเสิร์ตแล้วไหมล่ะ!' },
+      { stage: 19, type: 'search', npcName: 'เกมเมอร์', emoji: '🎮', hasItem: false, intro: 'รูปที่โหลดมาแตกไม่ชัดเลย "วิธีค้นหารูปภาพขนาดใหญ่" ต้องไปตั้งค่าตรงไหนของ Google?', task: 'ค้นหารูป: ตั้งค่าขนาดใหญ่', keywords: ['ขนาด', 'ใหญ่'], success: 'ไปที่ เครื่องมือ (Tools) > ขนาด (Size) > ใหญ่ (Large)' },
+      { stage: 20, type: 'choice', npcName: 'แมว', emoji: '🐱', hasItem: false, intro: 'มีอีเมลส่งมาจากธนาคารบอกว่าบัญชีมีปัญหา ให้กดลิงก์กรอกรหัสใหม่ทันที?', task: 'ภัยคุกคาม: Phishing', choices: [ { text: 'รีบกดลิงก์ไปเปลี่ยนรหัส', isCorrect: false }, { text: 'ไม่กดลิงก์ แต่เข้าแอปธนาคารโดยตรงเพื่อเช็คดู', isCorrect: true }, { text: 'ตอบกลับอีเมลไปด่า', isCorrect: false } ], success: 'ธนาคารตัวจริงจะไม่ส่งลิงก์ให้กรอกรหัส!' },
+      { stage: 21, type: 'search', npcName: 'คุณยาย', emoji: '👵', hasItem: false, intro: 'บริษัทยายอยากเปิดเว็บขายของ "นามสกุลเว็บไซต์ของบริษัทธุรกิจการค้าในไทย" คืออะไร?', task: 'ค้นหาโดเมน: บริษัทธุรกิจ', keywords: ['บริษัท', 'ธุรกิจ'], success: 'โดเมนคือ .co.th (Commercial Thailand)' },
+      { stage: 22, type: 'choice', npcName: 'เพื่อน', emoji: '👱‍♀️', hasItem: false, intro: 'จะซื้อกระเป๋าออนไลน์ จะรู้ได้ไงว่าเว็บนี้เข้ารหัสส่งข้อมูลปลอดภัย?', task: 'การตรวจสอบเว็บไซต์', choices: [ { text: 'ดูรีวิวใต้รูปเยอะๆ', isCorrect: false }, { text: 'สังเกตสัญลักษณ์รูปแม่กุญแจ (HTTPS) หน้า URL', isCorrect: true }, { text: 'ดูที่ยอดคนติดตามเพจ', isCorrect: false } ], success: 'จำไว้ว่าถ้าไม่มีแม่กุญแจ (HTTPS) อย่ากรอกเลขบัตรเครดิต!' },
+      { stage: 23, type: 'search', npcName: 'หุ่นยนต์', emoji: '🤖', hasItem: false, intro: 'มีคนส่งลิงก์แปลกๆ มา "เว็บไซต์ที่ใช้สแกนว่าลิงก์นั้นมีไวรัสหรือไม่" คือเว็บอะไร?', task: 'ค้นหาเว็บไซต์: ตรวจสอบลิงก์', keywords: ['ตรวจสอบ', 'ลิงก์'], success: 'เว็บอย่าง VirusTotal ช่วยสแกนลิงก์อันตรายได้' },
+      { stage: 24, type: 'choice', npcName: 'แพนด้า', emoji: '🐼', hasItem: false, intro: 'เพื่อนที่ไม่ได้คุยกันนานทักเฟซบุ๊กมายืมเงินด่วน บอกว่าเดือดร้อนมาก ควรทำไง?', task: 'ภัยคุกคาม: หลอกยืมเงิน (Scam)', choices: [ { text: 'โอนเงินให้ทันทีเพราะสงสาร', isCorrect: false }, { text: 'โทรศัพท์หรือวิดีโอคอลไปถามตัวจริงก่อนโอน', isCorrect: true }, { text: 'บล็อกทิ้งไปเลยโดยไม่ถาม', isCorrect: false } ], success: 'ดีมาก! ป้องกันการโดนแฮกเฟซบุ๊กมาหลอกยืมเงิน' },
+      { stage: 25, type: 'search', npcName: 'ลุงดับเพลิง', emoji: '👨‍🚒', hasItem: false, intro: 'เพื่อนลุงโดนโกงเงินซื้อของออนไลน์ "เว็บแจ้งความออนไลน์ของตำรวจไทย" คือเว็บอะไร?', task: 'ค้นหาเว็บไซต์: แจ้งความออนไลน์', keywords: ['แจ้งความ', 'ออนไลน์'], success: 'เว็บ thaipoliceonline.com (ศูนย์รับแจ้งความออนไลน์)' },
+      { stage: 26, type: 'choice', npcName: 'นักเรียน', emoji: '👦', hasItem: false, intro: 'ฉันกำลังจะไปสมัครเรียน แต่เคยโพสต์รูปสูบบุหรี่เล่นๆ ตอนเด็ก จะมีผลไหม?', task: 'รอยเท้าดิจิทัล (Digital Footprint)', choices: [ { text: 'มีผล! โรงเรียนอาจค้นหาชื่อเราและเห็นประวัติไม่ดี (Digital Footprint)', isCorrect: true }, { text: 'ไม่มีผลหรอก เรื่องอดีตมันลบไปแล้ว', isCorrect: false }, { text: 'ไม่มีใครมานั่งเสิร์ชชื่อคนอื่นหรอก', isCorrect: false } ], success: 'ใช่เลย ควรลบโพสต์ที่ไม่เหมาะสมทิ้งซะ' },
+      { stage: 27, type: 'search', npcName: 'AI', emoji: '🤖', hasItem: false, intro: 'อยากหารูปไปใช้ทำป้ายร้านแบบถูกลิขสิทธิ์ "เว็บไซต์ค้นหารูปภาพฟรี (Stock Photo)" มีเว็บอะไรบ้าง?', task: 'ค้นหารูป: ภาพฟรีไม่มีลิขสิทธิ์', keywords: ['ภาพ', 'ฟรี'], success: 'เว็บเช่น Pixabay, Pexels, Unsplash หรือ Freepik' },
+      { stage: 28, type: 'choice', npcName: 'ศาสตราจารย์', emoji: '👨‍🏫', hasItem: false, intro: 'เห็นคลิปวิดีโอคนดังพูดจาแปลกๆ ปากไม่ค่อยตรงเสียง นี่คือเทคโนโลยีอะไร?', task: 'ภัยคุกคาม AI (Deepfake)', choices: [ { text: 'แอปแต่งหน้าฟิลเตอร์เฉยๆ', isCorrect: false }, { text: 'การใช้ AI ปลอมแปลงใบหน้าและเสียง (Deepfake)', isCorrect: true }, { text: 'สัญญาณอินเทอร์เน็ตกระตุก', isCorrect: false } ], success: 'ต้องระวัง อย่าหลงเชื่อวิดีโอในยุค AI ง่ายๆ' },
+      { stage: 29, type: 'search', npcName: 'จิ้งจอก', emoji: '🦊', hasItem: false, intro: 'เกิดเหตุข้อมูลคอมพิวเตอร์ถูกล็อกเข้ารหัส! เรียกไวรัสขู่กรรโชกทรัพย์นี้ว่าอะไร?', task: 'ค้นหาข้อมูล: ไวรัสเรียกค่าไถ่', keywords: ['ไวรัส', 'ค่าไถ่'], success: 'เรียกว่า แรนซัมแวร์ (Ransomware)' },
+      { stage: 30, type: 'choice', npcName: 'นายกเทศมนตรี', emoji: '👑', hasItem: false, intro: 'ด่านสุดท้าย! "คุณสมบัติสำคัญที่สุดของพลเมืองดิจิทัลที่ดี" คืออะไร?', task: 'บอส: พลเมืองดิจิทัล', choices: [ { text: 'คิดวิเคราะห์ เคารพผู้อื่น ป้องกันข้อมูลส่วนตัว และรับผิดชอบสังคม', isCorrect: true }, { text: 'ปิดบังตัวตนเพื่อความปลอดภัยสูงสุด', isCorrect: false }, { text: 'ใช้อินเทอร์เน็ตได้รวดเร็วทุกแพลตฟอร์ม', isCorrect: false } ], success: 'สุดยอด! เธอคือพลเมืองดิจิทัลตัวจริงที่โลกต้องการ!' }
+    ];
+
+    // --- คีย์บอร์ดจำลอง (ภาษาไทยแบบเต็มแถว 5 แถว) ---
+    const THAI_KEYBOARD = [
+      ['ก','ข','ฃ','ค','ฅ','ฆ','ง','จ','ฉ','ช','ซ','ฌ','ญ'],
+      ['ฎ','ฏ','ฐ','ฑ','ฒ','ณ','ด','ต','ถ','ท','ธ','น','บ'],
+      ['ป','ผ','ฝ','พ','ฟ','ภ','ม','ย','ร','ล','ว','ศ','ษ'],
+      ['ส','ห','ฬ','อ','ฮ','ะ','า','ิ','ี','ึ','ื','ุ','ู'],
+      ['เ','แ','โ','ใ','ไ','ำ','ั','็','่','้','๊','๋','์','ๆ']
+    ];
+
+    // --- ระบบดนตรี 8-bit ---
+    let audioCtx = null;
+    let bgmInterval = null;
+    let noteIndex = 0;
+    const bgmNotes = [
+      220.00, 261.63, 329.63, 440.00, 329.63, 261.63, // Am
+      196.00, 246.94, 293.66, 392.00, 293.66, 246.94, // G
+      174.61, 220.00, 261.63, 349.23, 261.63, 220.00, // F
+      164.81, 207.65, 246.94, 329.63, 246.94, 207.65  // E
+    ];
+
+    const initAudio = () => {
+      if (!audioCtx) {
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      }
+      if (audioCtx.state === 'suspended') {
+        audioCtx.resume();
+      }
+    };
+
+    const toggleBGM = (isMuted) => {
+      if (isMuted || !audioCtx || audioCtx.state !== 'running') {
+        if (bgmInterval) clearInterval(bgmInterval);
+        bgmInterval = null;
+      } else {
+        if (!bgmInterval) {
+          bgmInterval = setInterval(() => {
+            if (!audioCtx || audioCtx.state !== 'running') return;
+            const osc = audioCtx.createOscillator();
+            const gainNode = audioCtx.createGain();
+            osc.type = 'square';
+            osc.frequency.setValueAtTime(bgmNotes[noteIndex % bgmNotes.length], audioCtx.currentTime);
+            osc.connect(gainNode);
+            gainNode.connect(audioCtx.destination);
+            gainNode.gain.setValueAtTime(0.015, audioCtx.currentTime); // ความดังกำลังดี
+            gainNode.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.1);
+            osc.start();
+            osc.stop(audioCtx.currentTime + 0.1);
+            noteIndex++;
+          }, 150);
+        }
+      }
+    };
+
+    const playSFX = (type, isMuted) => {
+      if (isMuted || !audioCtx) return;
+      const osc = audioCtx.createOscillator();
+      const gainNode = audioCtx.createGain();
+      osc.connect(gainNode);
+      gainNode.connect(audioCtx.destination);
+      if (type === 'move') {
+        osc.type = 'triangle'; osc.frequency.setValueAtTime(300, audioCtx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(400, audioCtx.currentTime + 0.05);
+        gainNode.gain.setValueAtTime(0.04, audioCtx.currentTime);
+        gainNode.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.05);
+        osc.start(); osc.stop(audioCtx.currentTime + 0.05);
+      } else if (type === 'success') {
+        osc.type = 'square'; osc.frequency.setValueAtTime(440, audioCtx.currentTime);
+        osc.frequency.setValueAtTime(554, audioCtx.currentTime + 0.1);
+        osc.frequency.setValueAtTime(659, audioCtx.currentTime + 0.2);
+        gainNode.gain.setValueAtTime(0.08, audioCtx.currentTime);
+        gainNode.gain.linearRampToValueAtTime(0, audioCtx.currentTime + 0.4);
+        osc.start(); osc.stop(audioCtx.currentTime + 0.4);
+      } else if (type === 'alert') {
+        osc.type = 'sawtooth'; osc.frequency.setValueAtTime(200, audioCtx.currentTime);
+        osc.frequency.setValueAtTime(150, audioCtx.currentTime + 0.1);
+        gainNode.gain.setValueAtTime(0.04, audioCtx.currentTime);
+        gainNode.gain.linearRampToValueAtTime(0, audioCtx.currentTime + 0.3);
+        osc.start(); osc.stop(audioCtx.currentTime + 0.3);
+      } else if (type === 'level_up') {
+        osc.type = 'sine'; osc.frequency.setValueAtTime(440, audioCtx.currentTime);
+        osc.frequency.setValueAtTime(659, audioCtx.currentTime + 0.2);
+        osc.frequency.setValueAtTime(880, audioCtx.currentTime + 0.4);
+        gainNode.gain.setValueAtTime(0.1, audioCtx.currentTime);
+        gainNode.gain.linearRampToValueAtTime(0, audioCtx.currentTime + 0.6);
+        osc.start(); osc.stop(audioCtx.currentTime + 0.6);
+      }
+    };
+
+    // --- แสดงผลไอคอน SVG ---
+    const Icon = ({ name, className = "w-5 h-5" }) => {
+      const icons = {
+        search: <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607z" />,
+        user: <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 6a3.75 3.75 0 11-7.5 0 3.75 3.75 0 017.5 0zM4.501 20.118a7.5 7.5 0 0114.998 0A17.933 17.933 0 0112 21.75c-2.676 0-5.216-.584-7.499-1.632z" />,
+        clock: <path strokeLinecap="round" strokeLinejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z" />,
+        star: <path strokeLinecap="round" strokeLinejoin="round" d="M11.48 3.499a.562.562 0 011.04 0l2.125 5.111a.563.563 0 00.475.345l5.518.442c.499.04.701.663.321.988l-4.204 3.602a.563.563 0 00-.182.557l1.285 5.385a.562.562 0 01-.84.61l-4.725-2.885a.563.563 0 00-.586 0L6.98 20.54a.562.562 0 01-.84-.61l1.285-5.386a.562.562 0 00-.182-.557l-4.204-3.602a.563.563 0 01.321-.988l5.518-.442a.563.563 0 00.475-.345L11.48 3.5z" />,
+        trophy: <path strokeLinecap="round" strokeLinejoin="round" d="M16.5 18.75h-9m9 0a3 3 0 013 3h-15a3 3 0 013-3m9 0v-3.375c0-.621-.504-1.125-1.125-1.125h-2.25c-.621 0-1.125.504-1.125 1.125v3.375m9 0h-9M9 10.5h.008v.008H9V10.5zm.75 0h.008v.008H9.75V10.5z" />,
+        volume2: <path strokeLinecap="round" strokeLinejoin="round" d="M19.114 5.636a9 9 0 010 12.728M16.463 8.288a5.25 5.25 0 010 7.424M6.75 8.25l4.72-4.72a.75.75 0 011.28.53v15.88a.75.75 0 01-1.28.53l-4.72-4.72H4.51c-.88 0-1.704-.507-1.938-1.354A9.01 9.01 0 012.25 12c0-.83.06-1.64.176-2.428C2.657 8.729 3.42 8.25 4.3 8.25h2.45z" />,
+        volumeX: <path strokeLinecap="round" strokeLinejoin="round" d="M17.25 9.75L19.5 12m0 0l2.25 2.25M19.5 12l2.25-2.25M19.5 12l-2.25 2.25m-10.5-6L2.03 13.5H4.3c-.88 0-1.704-.507-1.938-1.354A9.01 9.01 0 012.25 12c0-.83.06-1.64.176-2.428C2.657 8.729 3.42 8.25 4.3 8.25h2.45l4.72-4.72a.75.75 0 011.28.53v15.88a.75.75 0 01-1.28.53l-4.72-4.72H6.75z" />,
+        bell: <path strokeLinecap="round" strokeLinejoin="round" d="M14.857 17.082a23.848 23.848 0 005.454-1.31A8.967 8.967 0 0118 9.75v-.7V9A6 6 0 006 9v.75a8.967 8.967 0 01-2.312 6.022c1.733.64 3.56 1.085 5.455 1.31m5.714 0a24.255 24.255 0 01-5.714 0m5.714 0a3 3 0 11-5.714 0" />,
+        x: <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />,
+        checkCircle2: <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />,
+        alertCircle: <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z" />,
+        bookOpen: <path strokeLinecap="round" strokeLinejoin="round" d="M12 6.042A8.967 8.967 0 006 3.75c-1.052 0-2.062.18-3 .512v14.25A8.987 8.987 0 016 18c2.305 0 4.408.867 6 2.292m0-14.25a8.966 8.966 0 016-2.292c1.052 0 2.062.18 3 .512v14.25A8.987 8.987 0 0018 18c-2.305 0-4.408.867-6 2.292m0-14.25v14.25" />,
+        gamepad2: <path strokeLinecap="round" strokeLinejoin="round" d="M16.5 12h-6m6 0a3 3 0 013 3v3a3 3 0 01-3 3h-6a3 3 0 01-3-3v-3a3 3 0 013-3m6 0V9a3 3 0 00-3-3h-3a3 3 0 00-3 3v3" />,
+        coins: <path strokeLinecap="round" strokeLinejoin="round" d="M12 6v12m-3-2.818l.879.659c1.171.879 3.07.879 4.242 0 1.172-.879 1.172-2.303 0-3.182C13.536 12.219 12.768 12 12 12c-.725 0-1.55-.22-2.121-.777-.571-.557-.571-1.457 0-2.014 1.172-.879 3.07-.879 4.242 0l.879.659" />,
+        chevronRight: <path strokeLinecap="round" strokeLinejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" />,
+        keyboard: <path strokeLinecap="round" strokeLinejoin="round" d="M3 10.5h18M3 14.25h18M3 6.75h18M3 18h18" />
+      };
+
+      return (
+        <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="2" stroke="currentColor" className={className}>
+          {icons[name]}
+        </svg>
+      );
+    };
+
+    function App() {
+      const [gameState, setGameState] = useState('login'); // login, tutorial, select_char, map, browser, choice_game, level_clear, end_game
+      const [playerInfo, setPlayerInfo] = useState({ name: '', room: 'D1', char: null });
+      const [keyboardState, setKeyboardState] = useState({ isOpen: false, target: null }); // name, search
+      const [useVirtualKeyboard, setUseVirtualKeyboard] = useState(true); 
+      const [showLeaderboard, setShowLeaderboard] = useState(false);
+      const [leaderboardFilter, setLeaderboardFilter] = useState('ROOM'); // 'ROOM' หรือ 'ALL' (ทุกห้องเรียน)
+      
+      // Firebase State
+      const [user, setUser] = useState(null);
+      const [leaderboardData, setLeaderboardData] = useState([]);
+      const [dbConnected, setDbConnected] = useState(false);
+
+      // สถานะเกม & ด่าน
+      const [stage, setStage] = useState(1);
+      const [pos, setPos] = useState({ x: 1, y: 5 });
+      const [direction, setDirection] = useState('down');
+      const [dialog, setDialog] = useState(null);
+      const [questStep, setQuestStep] = useState(0); 
+      const [mapGrid, setMapGrid] = useState(MAP_LAYOUTS[0]);
+      const currentConfig = STAGES_CONFIG[stage - 1];
+
+      // แผงสถิติ & สกอร์
+      const [score, setScore] = useState(0);
+      const [gameTime, setGameTime] = useState(0); 
+      const [levelTime, setLevelTime] = useState(0); 
+      const [isMuted, setIsMuted] = useState(false);
+      const [notification, setNotification] = useState(null);
+      const [levelSummary, setLevelSummary] = useState({ bonus: 0, total: 0, time: 0 });
+      const timerRef = useRef(null);
+
+      // มินิเกมค้นหาข้อมูล
+      const [searchQuery, setSearchQuery] = useState('');
+      const [searchResult, setSearchResult] = useState(null);
+
+      const isConnected = !!user && !!db;
+
+      // --- ฟังก์ชันสำหรับซิงค์คะแนนขึ้นคลาวด์แบบอัตโนมัติ ---
+      const updateOnlineScore = useCallback(async (newScore) => {
+        if (!user || !db || !playerInfo.name || gameState === 'login') return;
+        try {
+          // ใช้ user.uid เป็น Document ID เสมอ เพื่อให้ผ่านระบบความปลอดภัย (Security Rules) ของ Firebase
+          const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'leaderboard', user.uid);
+          await setDoc(docRef, {
+            id: user.uid,
+            name: playerInfo.name,
+            score: newScore,
+            room: playerInfo.room,
+            updatedAt: Date.now()
+          }, { merge: true });
+          console.log("คะแนนซิงค์สำเร็จ:", newScore);
+          setDbConnected(true);
+        } catch (e) {
+          console.error("เกิดข้อผิดพลาดในการส่งคะแนนขึ้นระบบ:", e);
+          setDbConnected(false);
+        }
+      }, [user, playerInfo.name, playerInfo.room, gameState]);
+
+      // ใช้ useEffect เฝ้าติดตามการอัปเดตของ score เพื่อซิงค์คะแนนอัตโนมัติ
+      useEffect(() => {
+        if (gameState === 'login') return;
+
+        const timeoutId = setTimeout(() => {
+          updateOnlineScore(score);
+        }, 500);
+
+        return () => clearTimeout(timeoutId);
+      }, [score, updateOnlineScore, gameState]);
+
+      // --- ดึงกระดานผู้นำแบบ Real-time ร่วมกันข้ามเครื่อง (ภายใต้กฎ appId) ---
+      useEffect(() => {
+        if (!user || !db) return;
+        const colRef = collection(db, 'artifacts', appId, 'public', 'data', 'leaderboard');
+        const unsubscribe = onSnapshot(colRef, (snapshot) => {
+          const data = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+          setLeaderboardData(data);
+          setDbConnected(true);
+        }, (err) => {
+          console.error("Firestore loading error:", err);
+          setDbConnected(false);
+        });
+        return () => unsubscribe();
+      }, [user]);
+
+      // --- จัดเตรียมข้อมูลตารางอันดับและทำการรวมข้อมูล Local + Server ---
+      const buildLeaderboard = () => {
+        let list = [...leaderboardData];
+
+        // กรองตามห้องเรียน
+        if (leaderboardFilter === 'ROOM') {
+          list = list.filter(p => p.room === playerInfo.room);
+        }
+
+        const currentUserId = user?.uid;
+        // เช็คว่ามีตัวเราอยู่ในลิสต์ออนไลน์หรือไม่
+        const hasSelf = list.some(p => p.id === currentUserId || (p.name === playerInfo.name && p.room === playerInfo.room));
+
+        if (!hasSelf && playerInfo.name) {
+          // ถ้าไม่มี ให้แทรกข้อมูลตัวเองเข้าไปทันที
+          list.push({
+            id: currentUserId || 'local-player',
+            name: playerInfo.name,
+            score: score,
+            room: playerInfo.room,
+            isPlayer: true
+          });
+        } else {
+          // ถ้ามี ให้ไฮไลท์แถว และใช้คะแนนที่สูงสุดระหว่างโลคอลกับเซิร์ฟเวอร์
+          list = list.map(p => {
+            if (p.id === currentUserId || (p.name === playerInfo.name && p.room === playerInfo.room)) {
+              return { ...p, score: Math.max(p.score || 0, score), isPlayer: true };
+            }
+            return p;
+          });
+        }
+
+        // เรียงลำดับจากคะแนนสูงสุดลงมา
+        list.sort((a, b) => (b.score || 0) - (a.score || 0));
+        return list;
+      };
+
+      const currentLeaderboard = buildLeaderboard();
+
+      // --- ปรับหน้าจอให้ฟิกส์ขนาดและป้องกันการเลื่อน (Fixed Viewport) ---
+      useEffect(() => {
+        document.body.style.overflow = 'hidden';
+        document.body.style.position = 'fixed';
+        document.body.style.top = '0';
+        document.body.style.left = '0';
+        document.body.style.width = '100%';
+        document.body.style.height = '100%';
+        document.body.style.overscrollBehavior = 'none';
+        document.documentElement.style.overflow = 'hidden';
+
+        const preventScroll = (e) => {
+          if (!e.target.closest('.allow-scroll')) {
+            if (e.cancelable) e.preventDefault();
+          }
+        };
+        
+        document.addEventListener('touchmove', preventScroll, { passive: false });
+
+        return () => {
+          document.body.style.overflow = '';
+          document.body.style.position = '';
+          document.body.style.top = '';
+          document.body.style.left = '';
+          document.body.style.width = '';
+          document.body.style.height = '';
+          document.body.style.overscrollBehavior = '';
+          document.documentElement.style.overflow = '';
+          document.removeEventListener('touchmove', preventScroll);
+        };
+      }, []);
+
+      // --- Firebase Auth ---
+      useEffect(() => {
+        if (!auth) return;
+        const initAuth = async () => {
+          try {
+            await setPersistence(auth, browserSessionPersistence);
+            let userCredential;
+            if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+              userCredential = await signInWithCustomToken(auth, __initial_auth_token);
+            } else {
+              userCredential = await signInAnonymously(auth);
+            }
+            setUser(userCredential.user);
+            setDbConnected(true);
+          } catch (error) {
+            console.error("Auth failed, using fallback:", error);
+            setUser({ uid: 'local-session-' + Math.random().toString(36).substring(2, 9) });
+            setDbConnected(false);
+          }
+        };
+        initAuth();
+      }, []);
+
+      // เปิด-ปิด BGM อัตโนมัติ
+      useEffect(() => {
+        if (gameState !== 'login') {
+          toggleBGM(isMuted);
+        } else {
+          toggleBGM(true);
+        }
+        return () => toggleBGM(true); 
+      }, [isMuted, gameState]);
+
+      // ระบบจับเวลารวมและเวลาในด่าน
+      useEffect(() => {
+        if (['map', 'browser', 'choice_game'].includes(gameState)) {
+          timerRef.current = setInterval(() => {
+            setGameTime(prev => prev + 1);
+            setLevelTime(prev => prev + 1);
+          }, 1000);
+        } else {
+          clearInterval(timerRef.current);
+        }
+        return () => clearInterval(timerRef.current);
+      }, [gameState]);
+
+      const showNotify = (msg, isPenalty = false) => {
+        setNotification({ text: msg, isPenalty });
+        setTimeout(() => setNotification(null), 3000);
+      };
+
+      const deductScore = (amount) => {
+        setScore(s => Math.max(0, s - amount));
+        playSFX('alert', isMuted);
+        showNotify(`โดนหัก ${amount} คะแนน!`, true);
+      };
+
+      // --- จัดการการพิมพ์ผ่านแป้นจำลองของเกม ---
+      const handleKeyboardInput = (key) => {
+        if (keyboardState.target === 'name') {
+          if (key === 'BACKSPACE') setPlayerInfo(p => ({ ...p, name: p.name.slice(0, -1) }));
+          else if (key === 'SPACE') setPlayerInfo(p => ({ ...p, name: p.name + ' ' }));
+          else if (key === 'ENTER') setKeyboardState({ isOpen: false, target: null });
+          else setPlayerInfo(p => ({ ...p, name: p.name + key }));
+        } else if (keyboardState.target === 'search') {
+          if (key === 'BACKSPACE') setSearchQuery(q => q.slice(0, -1));
+          else if (key === 'SPACE') setSearchQuery(q => q + ' ');
+          else if (key === 'ENTER') {
+            setKeyboardState({ isOpen: false, target: null });
+            handleSearch(new Event('submit'));
+          }
+          else setSearchQuery(q => q + key);
+        }
+      };
+
+      const handleLogin = (e) => {
+        e.preventDefault();
+        if (playerInfo.name) {
+          initAudio();
+          setGameState('tutorial');
+          setKeyboardState({ isOpen: false, target: null });
+        }
+      };
+
+      const selectCharacter = (char) => {
+        setPlayerInfo({ ...playerInfo, char });
+        setupStage(1);
+        playSFX('level_up', isMuted);
+        showNotify('เริ่มต้นการผจญภัยด่านที่ 1!');
+      };
+
+      // --- ตั้งค่าระบบในแต่ละด่าน ---
+      const setupStage = (newStage) => {
+        setGameState('map');
+        setStage(newStage);
+        setLevelTime(0);
+        const config = STAGES_CONFIG[newStage - 1];
+        const layoutIdx = (newStage - 1) % 3;
+        const baseMap = JSON.parse(JSON.stringify(MAP_LAYOUTS[layoutIdx]));
+        
+        if (!config.hasItem) {
+          for (let y = 0; y < baseMap.length; y++) {
+            for (let x = 0; x < baseMap[0].length; x++) {
+              if (baseMap[y][x] === 3) baseMap[y][x] = 0;
+            }
+          }
+        }
+        
+        setMapGrid(baseMap);
+        setPos({ x: 1, y: 5 }); 
+        setQuestStep(config.hasItem ? 0 : 1); 
+      };
+
+      const completeStage = (baseScore) => {
+        const timeBonus = Math.max(0, 150 - (levelTime * 2));
+        const totalStageScore = baseScore + timeBonus;
+        setScore(s => s + totalStageScore);
+        setLevelSummary({ bonus: timeBonus, total: score + totalStageScore, time: levelTime });
+        setGameState('level_clear');
+        setDialog(null);
+        playSFX('level_up', isMuted);
+      };
+
+      const nextStage = () => {
+        if (stage < 30) {
+          setupStage(stage + 1);
+          showNotify(`ยินดีต้อนรับสู่ด่านที่ ${stage + 1}!`);
+        } else {
+          setGameState('end_game');
+        }
+      };
+
+      // --- ฟังก์ชันการเคลื่อนที่และชน NPC ---
+      const move = useCallback((dx, dy) => {
+        if (gameState !== 'map') return;
+        
+        let newX = pos.x + dx;
+        let newY = pos.y + dy;
+        
+        if (dx === 1) setDirection('right');
+        if (dx === -1) setDirection('left');
+        if (dy === 1) setDirection('down');
+        if (dy === -1) setDirection('up');
+
+        if (newY >= 0 && newY < mapGrid.length && newX >= 0 && newX < mapGrid[0].length) {
+          const targetCell = mapGrid[newY][newX];
+          
+          if (targetCell === 0) {
+            setPos({ x: newX, y: newY });
+            playSFX('move', isMuted);
+          } else if (targetCell === 3) {
+            if (questStep === 0) {
+              playSFX('success', isMuted);
+              setDialog({ speaker: 'ระบบ', text: 'คุณได้รับไอเทมภารกิจแล้ว! นำไปส่งให้ตัวละครได้เลย' });
+              setQuestStep(1);
+              setScore(s => {
+                const newScore = s + 20;
+                updateOnlineScore(newScore);
+                return newScore;
+              });
+              showNotify('เก็บของได้ +20 คะแนน');
+              const newMap = [...mapGrid];
+              newMap[newY][newX] = 0;
+              setMapGrid(newMap);
+            }
+          } else if (targetCell === 2) { 
+            playSFX('alert', isMuted);
+            if (questStep === 0) {
+              setDialog({ speaker: currentConfig.npcName, text: 'ฉันทำของสำคัญหายไป ช่วยเดินหาในบริเวณนี้ให้หน่อยนะ!' });
+            } else if (questStep === 1) {
+              setDialog({ speaker: currentConfig.npcName, text: currentConfig.intro, action: currentConfig.type });
+            } else if (questStep === 2) {
+              setDialog({ speaker: currentConfig.npcName, text: currentConfig.success, action: 'show_score' });
+            }
+          }
+        }
+      }, [pos, gameState, mapGrid, questStep, isMuted, currentConfig, updateOnlineScore]);
+
+      useEffect(() => {
+        const handleKeyDown = (e) => {
+          if (keyboardState.isOpen) return; 
+          if (dialog && e.key === 'Enter') {
+            if (!dialog.action) setDialog(null);
+            return;
+          }
+          if (dialog) return;
+          switch(e.key) {
+            case 'ArrowUp': case 'w': move(0, -1); break;
+            case 'ArrowDown': case 's': move(0, 1); break;
+            case 'ArrowLeft': case 'a': move(-1, 0); break;
+            case 'ArrowRight': case 'd': move(1, 0); break;
+          }
+        };
+        window.addEventListener('keydown', handleKeyDown);
+        return () => window.removeEventListener('keydown', handleKeyDown);
+      }, [move, dialog, keyboardState]);
+
+      // --- ค้นหาข้อมูลและการให้คะแนนแบบลดหลั่น ---
+      const handleSearch = (e) => {
+        if (e) e.preventDefault();
+        setKeyboardState({ isOpen: false, target: null }); 
+        const cleanQuery = searchQuery.replace(/["'“”專‘’]/g, '').trim();
+        if (!cleanQuery) return;
+
+        const keywordsFound = currentConfig.keywords.filter(kw => cleanQuery.includes(kw));
+        
+        if (keywordsFound.length >= currentConfig.keywords.length) {
+          playSFX('success', isMuted);
+          
+          const keywordBaseLength = currentConfig.keywords.join(' ').length;
+          const isLongSentence = cleanQuery.length > keywordBaseLength + 10;
+          const hasQuestionWords = /คืออะไร|มีกี่|ไหม|ทำไม|อย่างไร|ยังไง|ที่ไหน|ใคร|อะไร/.test(cleanQuery);
+
+          if (isLongSentence || hasQuestionWords) {
+            // ตอบแบบเต็มประโยค: ลดหลั่นเหลือ 50 คะแนน พร้อมคำใบ้คีย์เวิร์ด
+            setSearchResult({ 
+              status: 'warning', 
+              score: 50, 
+              msg: 'ค้นหาเจอแล้ว! แต่คุณพิมพ์เป็นประโยคคำถามยาวๆ (ได้รับ 50 คะแนน) 💡 คำใบ้: คราวหน้าลองพิมพ์แค่ "คีย์เวิร์ด (คำสำคัญ)" สั้นๆ จะได้ 100 คะแนนเต็มนะ!', 
+              data: currentConfig.success 
+            });
+          } else {
+            // ตอบแบบคำสั้นกระชับ: ได้คะแนนเต็ม 100
+            setSearchResult({ 
+              status: 'success', 
+              score: 100, 
+              msg: 'ยอดเยี่ยม! คุณใช้ "คีย์เวิร์ด" ได้กระชับและตรงจุดมาก (รับไปเลย 100 คะแนนเต็ม!)', 
+              data: currentConfig.success 
+            });
+          }
+        } else {
+          deductScore(10);
+          setSearchResult({ 
+            status: 'error', 
+            msg: `ยังไม่เจอ! ลองพิมพ์ค้นหาด้วยคำว่า "${currentConfig.keywords.join(' ')}" หรือพิมพ์ประโยคคำถามที่เกี่ยวข้องดูนะ` 
+          });
+        }
+      };
+
+      const closeMiniGame = (success, scoreEarned = 100) => {
+        setGameState('map');
+        setSearchQuery('');
+        setSearchResult(null);
+        setKeyboardState({ isOpen: false, target: null });
+        if (success) {
+          setQuestStep(2);
+          setDialog({ speaker: currentConfig.npcName, text: currentConfig.success, action: 'show_score', earnedScore: scoreEarned });
+        }
+      };
+
+      const checkChoice = (isCorrect) => {
+        if (isCorrect) {
+          playSFX('success', isMuted);
+          setGameState('map');
+          setQuestStep(2);
+          setDialog({ speaker: currentConfig.npcName, text: currentConfig.success, action: 'show_score', earnedScore: 150 });
+        } else {
+          deductScore(15);
+          showNotify('ตอบผิด! ลองคิดวิเคราะห์ดูใหม่นะ', true);
+        }
+      };
+
+      // --- คอมโพเนนต์ คีย์บอร์ดจำลอง ---
+      const renderKeyboard = () => {
+        if (!keyboardState.isOpen) return null;
+        return (
+          <div className="absolute bottom-0 left-0 right-0 bg-slate-200 p-2 pb-6 border-t-4 border-slate-400 z-[100] animate-in slide-in-from-bottom flex flex-col items-center shadow-[0_-10px_40px_rgba(0,0,0,0.3)] select-none no-select">
+            <div className="flex justify-between w-full max-w-3xl px-2 mb-2 text-slate-600 font-bold">
+              <div className="flex items-center gap-1">
+                <Icon name="keyboard" className="w-5 h-5 text-indigo-500" />
+                แป้นพิมพ์ภาษาไทย
+              </div>
+              <button onClick={() => setKeyboardState({ isOpen: false, target: null })} className="bg-red-400 hover:bg-red-500 text-white px-4 py-1 rounded shadow text-sm">ซ่อน</button>
+            </div>
+            <div className="max-w-3xl w-full flex flex-col gap-1 md:gap-1.5">
+              {THAI_KEYBOARD.map((row, i) => (
+                <div key={i} className="flex justify-center gap-1 md:gap-1.5">
+                  {row.map(key => (
+                    <button key={key} type="button" onClick={() => handleKeyboardInput(key)}
+                      className="bg-white hover:bg-blue-100 text-slate-800 text-base md:text-xl font-medium w-8 h-10 md:w-12 md:h-12 rounded shadow active:scale-95 transition-all">
+                      {key}
+                    </button>
+                  ))}
+                </div>
+              ))}
+              <div className="flex justify-center gap-1 md:gap-1.5 mt-1 md:mt-2">
+                 <button type="button" onClick={() => handleKeyboardInput('SPACE')} className="bg-white hover:bg-slate-100 text-slate-800 font-bold w-40 md:w-64 h-10 md:h-12 rounded shadow active:scale-95 text-sm md:text-base">เว้นวรรค (Space)</button>
+                 <button type="button" onClick={() => handleKeyboardInput('BACKSPACE')} className="bg-orange-100 hover:bg-orange-200 text-orange-800 font-bold w-16 md:w-24 h-10 md:h-12 rounded shadow active:scale-95 text-sm md:text-base">ลบ</button>
+                 <button type="button" onClick={() => handleKeyboardInput('ENTER')} className="bg-green-500 hover:bg-green-600 text-white font-bold w-16 md:w-24 h-10 md:h-12 rounded shadow active:scale-95 text-sm md:text-base">ตกลง</button>
+              </div>
+            </div>
+          </div>
+        );
+      };
+
+      // --- รันหน้าจอแรก (ล็อกอิน) ---
+      if (gameState === 'login') {
+        return (
+          <div className="min-h-screen bg-blue-50 flex items-center justify-center p-4 font-sans text-slate-800 relative overflow-hidden">
+             <div className="bg-white rounded-3xl shadow-xl p-8 max-w-md w-full border-4 border-blue-400 z-10 mb-20 md:mb-0 animate-in zoom-in-95">
+               <div className="flex justify-center mb-6">
+                <div className="bg-blue-500 p-4 rounded-full text-white shadow-lg animate-bounce">
+                  <Icon name="search" className="w-12 h-12" />
+                </div>
+              </div>
+              <h1 className="text-3xl font-bold text-center text-blue-600 mb-2">Internet Explorer</h1>
+              <p className="text-center text-slate-500 mb-8 font-medium">ภารกิจนักสืบโลกอินเทอร์เน็ต (30 ด่าน)</p>
+              <form onSubmit={handleLogin} className="space-y-4">
+                <div>
+                  <label className="block text-sm font-bold text-slate-700 mb-1">เลือกห้องเรียน</label>
+                  <select className="w-full p-3 rounded-xl border-2 border-slate-200 focus:border-blue-500 focus:outline-none"
+                    value={playerInfo.room} onChange={(e) => setPlayerInfo({ ...playerInfo, room: e.target.value })}>
+                    {ROOMS.map(r => <option key={r} value={r}>ห้อง {r}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-sm font-bold text-slate-700 mb-1">ชื่อเล่นนักสำรวจ</label>
+                  <input type="text" required placeholder={useVirtualKeyboard ? "คลิกเพื่อพิมพ์ชื่อ (ใช้คีย์บอร์ดหน้าจอ)..." : "พิมพ์ชื่อของคุณ..."} readOnly={useVirtualKeyboard}
+                    className="w-full p-3 rounded-xl border-2 border-slate-200 focus:border-blue-500 focus:outline-none bg-white cursor-pointer"
+                    value={playerInfo.name} 
+                    onClick={() => { if (useVirtualKeyboard) setKeyboardState({ isOpen: true, target: 'name' }) }}
+                    onChange={(e) => setPlayerInfo({ ...playerInfo, name: e.target.value })} 
+                  />
+                  <div className="flex items-center gap-2 mt-2 text-sm text-slate-600 font-medium">
+                    <input type="checkbox" id="vkb-login" checked={useVirtualKeyboard} onChange={(e) => setUseVirtualKeyboard(e.target.checked)} className="w-4 h-4 cursor-pointer" />
+                    <label htmlFor="vkb-login" className="cursor-pointer">ใช้แป้นพิมพ์จำลองของเกม</label>
+                  </div>
+                </div>
+                <button type="submit" className="w-full bg-green-500 hover:bg-green-600 text-white font-bold py-4 rounded-xl shadow-md transition-transform active:scale-95 flex items-center justify-center gap-2 mt-4">
+                  เริ่มการผจญภัย <Icon name="chevronRight" className="w-5 h-5" />
+                </button>
+              </form>
+              
+              <div className="text-center text-xs mt-4 flex items-center justify-center gap-1.5 border-t pt-4 border-slate-100">
+                <span className={`inline-block w-2.5 h-2.5 rounded-full ${dbConnected ? 'bg-green-500 animate-pulse' : 'bg-yellow-500 animate-pulse'}`}></span>
+                <span className="text-slate-500 font-medium">
+                  {dbConnected ? 'เชื่อมต่อระบบจัดอันดับแล้ว' : 'กำลังเชื่อมต่อระบบจัดอันดับออนไลน์...'}
+                </span>
+              </div>
+             </div>
+             {renderKeyboard()}
+          </div>
+        );
+      }
+
+      // --- หน้าจอคู่มือการเล่น ---
+      if (gameState === 'tutorial') {
+        return (
+          <div className="fixed inset-0 bg-blue-50 flex items-center justify-center p-4 font-sans text-slate-800 overflow-hidden">
+             <div className="bg-white rounded-3xl shadow-xl p-6 md:p-8 max-w-2xl w-full max-h-[90dvh] overflow-y-auto allow-scroll border-4 border-blue-400 z-10 animate-in zoom-in-95">
+               <div className="flex justify-center mb-4">
+                <div className="bg-yellow-400 p-4 rounded-full text-white shadow-lg">
+                  <Icon name="bookOpen" className="w-12 h-12" />
+                </div>
+              </div>
+              <h1 className="text-3xl font-bold text-center text-blue-600 mb-6">คู่มือการเล่นเกม</h1>
+
+              <div className="space-y-4 mb-8">
+                <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 flex gap-4 items-start">
+                  <div className="bg-blue-100 p-2 rounded-lg text-blue-600 shrink-0"><Icon name="gamepad2" className="w-6 h-6" /></div>
+                  <div>
+                    <h3 className="font-bold text-slate-800 text-lg">1. การควบคุมตัวละคร</h3>
+                    <p className="text-slate-600 text-sm md:text-base">ใช้ปุ่มลูกศร (Arrow Keys) หรือ W A S D บนคีย์บอร์ด (ถ้าเล่นบนมือถือให้ใช้ปุ่มบนหน้าจอ) เพื่อเดินสำรวจ</p>
+                  </div>
+                </div>
+
+                <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 flex gap-4 items-start">
+                  <div className="bg-green-100 p-2 rounded-lg text-green-600 shrink-0"><Icon name="user" className="w-6 h-6" /></div>
+                  <div>
+                    <h3 className="font-bold text-slate-800 text-lg">2. การรับภารกิจ</h3>
+                    <p className="text-slate-600 text-sm md:text-base">เดินเข้าไปชนตัวละครต่างๆ (NPC) เพื่อพูดคุยและรับภารกิจ บางด่านอาจต้องเดินหาสมุดโน้ตก่อนนะ!</p>
+                  </div>
+                </div>
+
+                <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 flex gap-4 items-start">
+                  <div className="bg-purple-100 p-2 rounded-lg text-purple-600 shrink-0"><Icon name="search" className="w-6 h-6" /></div>
+                  <div>
+                    <h3 className="font-bold text-slate-800 text-lg">3. เคล็ดลับการค้นหา</h3>
+                    <p className="text-slate-600 text-sm md:text-base">พิมพ์เฉพาะ <b>"คีย์เวิร์ด (คำสำคัญ)"</b> สั้นๆ จะได้คะแนนเยอะกว่าการพิมพ์ประโยคคำถามยาวๆ!</p>
+                  </div>
+                </div>
+
+                <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 flex gap-4 items-start">
+                  <div className="bg-yellow-100 p-2 rounded-lg text-yellow-600 shrink-0"><Icon name="trophy" className="w-6 h-6" /></div>
+                  <div>
+                    <h3 className="font-bold text-slate-800 text-lg">4. การคิดคะแนนและโบนัส</h3>
+                    <p className="text-slate-600 text-sm md:text-base">ยิ่งทำภารกิจเสร็จไว ยิ่งได้ <b>โบนัสเวลา</b> เยอะ! แต่ระวังให้ดี ถ้าตอบหรือค้นหาผิดจะถูกหักคะแนนด้วย</p>
+                  </div>
+                </div>
+              </div>
+
+              <button onClick={() => setGameState('select_char')} className="w-full bg-blue-500 hover:bg-blue-600 text-white font-bold py-4 rounded-xl shadow-md transition-transform active:scale-95 flex items-center justify-center gap-2 text-lg">
+                เข้าใจแล้ว! ไปเลือกตัวละครกันเลย <Icon name="chevronRight" className="w-6 h-6" />
+              </button>
+             </div>
+          </div>
+        );
+      }
+
+      // --- หน้าจอเลือกตัวละคร ---
+      if (gameState === 'select_char') {
+        return (
+          <div className="min-h-screen bg-gradient-to-br from-indigo-50 to-blue-100 flex flex-col items-center justify-center p-4">
+            <h2 className="text-3xl font-bold text-indigo-800 mb-8 text-center animate-pulse">เลือกตัวละครของคุณ</h2>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 max-w-2xl w-full">
+              {CHARACTERS.map(char => (
+                <button key={char.id} onClick={() => selectCharacter(char)}
+                  className="bg-white p-6 rounded-2xl shadow-sm hover:shadow-xl hover:-translate-y-2 transition-all border-4 border-transparent hover:border-indigo-400 flex flex-col items-center gap-3 active:scale-95">
+                  <span className="text-6xl">{char.emoji}</span>
+                  <span className="font-bold text-slate-700">{char.name}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        );
+      }
+
+      // --- หน้าหลักของเกม (แผนที่ / มินิเกม) ---
+      return (
+        <div className="min-h-screen bg-slate-900 flex flex-col items-center justify-center p-2 md:p-4 relative font-sans overflow-hidden select-none no-select">
+          
+          {/* --- DASHBOARD HEADER --- */}
+          <div className="absolute top-0 left-0 right-0 bg-slate-800/95 backdrop-blur-md border-b-2 border-slate-700 p-2 md:p-4 z-20 flex flex-wrap justify-between items-center gap-2 shadow-lg">
+            <div className="flex items-center gap-3 bg-white/10 px-4 py-2 rounded-full border border-white/20">
+              <span className="text-2xl bg-white rounded-full p-1 shadow-inner">{playerInfo.char?.emoji}</span>
+              <div className="text-white">
+                <div className="font-bold leading-none truncate max-w-[100px] md:max-w-xs">{playerInfo.name}</div>
+                <div className="text-green-400 text-xs font-semibold flex items-center gap-1.5 mt-1">
+                  คะแนน: {score}
+                  <span className={`inline-block w-2.5 h-2.5 rounded-full ${dbConnected ? 'bg-green-500 animate-pulse' : 'bg-red-50 animate-pulse'}`} title={dbConnected ? "เชื่อมต่อคลาวด์แล้ว" : "โหมดโลคอล"}></span>
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 md:gap-4">
+              <div className="bg-slate-900 text-white px-2 py-1 md:px-4 md:py-2 rounded-lg flex items-center gap-1 md:gap-2 font-mono text-sm md:text-lg border border-slate-600 shadow-inner">
+                <Icon name="clock" className="w-5 h-5 text-blue-400 animate-pulse" /> {formatTime(gameTime)}
+              </div>
+              <div className="bg-blue-100 text-blue-800 px-2 py-1 md:px-4 md:py-2 rounded-lg flex items-center gap-1 md:gap-2 font-bold shadow-md text-sm md:text-base">
+                <Icon name="star" className="w-5 h-5 text-blue-600" /> <span>ด่าน {stage}/30</span>
+              </div>
+              <button onClick={() => setShowLeaderboard(!showLeaderboard)} className="bg-yellow-400 hover:bg-yellow-500 text-yellow-900 px-2 py-1 md:px-4 md:py-2 rounded-lg flex items-center gap-1 md:gap-2 font-bold shadow-md text-sm md:text-base transition-colors">
+                <Icon name="trophy" className="w-4 h-4" /> <span className="hidden md:inline">อันดับ</span>
+              </button>
+              <button onClick={() => { setIsMuted(!isMuted); initAudio(); }} className={`p-1 md:p-2 rounded-lg shadow-md transition-colors ${isMuted ? 'bg-red-100 text-red-600' : 'bg-green-100 text-green-600'}`}>
+                {isMuted ? <Icon name="volumeX" className="w-5 h-5" /> : <Icon name="volume2" className="w-5 h-5" />}
+              </button>
+            </div>
+          </div>
+
+          {/* --- LEADERBOARD OVERLAY --- */}
+          {showLeaderboard && (
+            <div className="absolute top-16 right-4 z-[60] w-72 bg-white rounded-xl shadow-2xl border-4 border-yellow-400 overflow-hidden animate-in fade-in slide-in-from-top-4">
+              <div className="bg-yellow-400 text-yellow-900 font-bold p-3 flex justify-between items-center">
+                <div className="flex items-center gap-2"><Icon name="trophy" className="w-5 h-5" /> อันดับเรียลไทม์</div>
+                <button onClick={() => setShowLeaderboard(false)} className="hover:text-red-600"><Icon name="x" className="w-5 h-5" /></button>
+              </div>
+              
+              <div className="flex bg-slate-100 p-1 border-b border-slate-200">
+                <button 
+                  onClick={() => setLeaderboardFilter('ROOM')}
+                  className={`flex-1 text-xs py-1.5 rounded font-bold transition-all ${leaderboardFilter === 'ROOM' ? 'bg-indigo-600 text-white shadow' : 'text-slate-600 hover:bg-slate-200'}`}>
+                  เฉพาะห้อง {playerInfo.room}
+                </button>
+                <button 
+                  onClick={() => setLeaderboardFilter('ALL')}
+                  className={`flex-1 text-xs py-1.5 rounded font-bold transition-all ${leaderboardFilter === 'ALL' ? 'bg-indigo-600 text-white shadow' : 'text-slate-600 hover:bg-slate-200'}`}>
+                  แสดงทุกห้อง
+                </button>
+              </div>
+
+              <div className="p-2 flex flex-col gap-1 max-h-[50vh] overflow-y-auto allow-scroll">
+                {currentLeaderboard.map((p, i) => (
+                  <div key={i} className={`flex justify-between items-center p-2 rounded-lg font-medium transition-all ${p.isPlayer ? 'bg-indigo-600 text-white border-2 border-yellow-400 shadow-md scale-[1.02]' : 'bg-slate-50 text-slate-700'}`}>
+                    <div className="flex items-center gap-2 truncate">
+                      <span className={`font-black w-6 text-center text-sm ${i===0?'text-yellow-500':i===1?'text-slate-400':i===2?'text-orange-400':''}`}>#{i+1}</span>
+                      <span className="truncate w-24 font-bold">{p.name || 'ไม่มีชื่อ'}</span>
+                      <span className={`text-[10px] px-1 py-0.5 rounded font-bold ${p.isPlayer ? 'bg-indigo-800 text-white' : 'bg-slate-200 text-slate-500'}`}>{p.room}</span>
+                    </div>
+                    <div className={`font-mono font-bold ${p.isPlayer ? 'text-yellow-300' : 'text-green-600'}`}>{p.score}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* --- NOTIFICATIONS --- */}
+          {notification && (
+            <div className={`absolute bottom-24 left-4 z-30 px-6 py-3 rounded-xl shadow-xl flex items-center gap-3 font-bold border-2 border-white animate-bounce text-white ${notification.isPenalty ? 'bg-red-500' : 'bg-green-500'}`}>
+              <Icon name="bell" className="w-6 h-6" /> {notification.text}
+            </div>
+          )}
+
+          {/* --- MAP VIEW --- */}
+          {(gameState === 'map' || gameState === 'dialog') && (
+            <div className="mt-12 w-full max-w-2xl bg-green-500 rounded-lg shadow-2xl overflow-hidden border-8 border-slate-700 relative mb-8">
+              <div className="relative aspect-square md:aspect-[4/3] w-full bg-green-400 grid" 
+                   style={{ gridTemplateColumns: `repeat(${mapGrid[0].length}, 1fr)`, gridTemplateRows: `repeat(${mapGrid.length}, 1fr)` }}>
+                {mapGrid.map((row, y) => 
+                  row.map((cell, x) => (
+                    <div key={`${x}-${y}`} className={`w-full h-full border-[0.5px] border-green-500/20 flex items-center justify-center text-3xl md:text-4xl ${cell === 1 ? 'bg-green-700' : ''}`}>
+                      {cell === 1 && '🌲'}
+                      {cell === 2 && currentConfig.emoji}
+                      {cell === 3 && '📓'}
+                    </div>
+                  ))
+                )}
+                <div className="absolute flex items-center justify-center text-3xl md:text-4xl transition-all duration-200 z-10"
+                  style={{ width: `${100 / mapGrid[0].length}%`, height: `${100 / mapGrid.length}%`, left: `${(pos.x / mapGrid[0].length) * 100}%`, top: `${(pos.y / mapGrid.length) * 100}%` }}>
+                  <div className={`transform ${direction === 'left' ? '-scale-x-100' : ''} transition-transform`}>{playerInfo.char?.emoji}</div>
+                </div>
+              </div>
+
+              {!dialog && (
+                 <div className="absolute bottom-4 right-4 grid grid-cols-3 gap-1 md:gap-2 opacity-70 hover:opacity-100 md:hidden z-10">
+                    <div /><button onTouchStart={() => move(0, -1)} className="bg-white/90 p-3 md:p-4 rounded-lg shadow active:bg-slate-200 text-lg md:text-xl font-bold">↑</button><div />
+                    <button onTouchStart={() => move(-1, 0)} className="bg-white/90 p-3 md:p-4 rounded-lg shadow active:bg-slate-200 text-lg md:text-xl font-bold">←</button>
+                    <button onTouchStart={() => move(0, 1)} className="bg-white/90 p-3 md:p-4 rounded-lg shadow active:bg-slate-200 text-lg md:text-xl font-bold">↓</button>
+                    <button onTouchStart={() => move(1, 0)} className="bg-white/90 p-3 md:p-4 rounded-lg shadow active:bg-slate-200 text-lg md:text-xl font-bold">→</button>
+                 </div>
+              )}
+
+              {dialog && (
+                <div className="absolute bottom-0 left-0 right-0 bg-white/95 backdrop-blur border-t-4 border-indigo-500 p-4 shadow-[-10px_-10px_30px_rgba(0,0,0,0.2)] z-20">
+                  <div className="font-bold text-indigo-600 mb-2 flex items-center gap-2"><span>{currentConfig.emoji}</span> {dialog.speaker}</div>
+                  <p className="text-slate-700 md:text-lg font-medium leading-relaxed mb-4">{dialog.text}</p>
+                  
+                  <div className="flex justify-end">
+                    {dialog.action === 'search' ? (
+                      <button onClick={() => setGameState('browser')} className="bg-blue-500 hover:bg-blue-600 text-white px-4 py-2 rounded-full font-bold shadow-md flex items-center gap-2 animate-pulse"><Icon name="search" className="w-5 h-5" /> เปิดเบราว์เซอร์</button>
+                    ) : dialog.action === 'choice' ? (
+                      <button onClick={() => setGameState('choice_game')} className="bg-purple-500 hover:bg-purple-600 text-white px-4 py-2 rounded-full font-bold shadow-md flex items-center gap-2 animate-pulse"><Icon name="gamepad2" className="w-5 h-5" /> ตรวจสอบข้อมูล</button>
+                    ) : dialog.action === 'show_score' ? (
+                      <button onClick={() => completeStage(dialog.earnedScore || 100)} className="bg-yellow-400 hover:bg-yellow-500 text-yellow-900 px-6 py-2 rounded-full font-bold shadow-md flex items-center gap-2 animate-pulse"><Icon name="trophy" className="w-5 h-5" /> รับรางวัลและดูคะแนน</button>
+                    ) : (
+                      <button onClick={() => setDialog(null)} className="bg-indigo-100 hover:bg-indigo-200 text-indigo-700 px-6 py-2 rounded-full font-bold">ตกลง</button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* --- LEVEL CLEAR SUMMARY --- */}
+          {gameState === 'level_clear' && (
+            <div className="mt-16 w-full max-w-lg bg-white rounded-2xl shadow-2xl p-8 text-center border-4 border-green-400 animate-in zoom-in-95 z-20">
+              <div className="w-24 h-24 bg-green-100 rounded-full flex items-center justify-center mx-auto mb-4"><Icon name="trophy" className="text-green-500 w-12 h-12" /></div>
+              <h2 className="text-3xl font-bold text-green-600 mb-2">ด่านที่ {stage} สำเร็จ!</h2>
+              <p className="text-slate-500 mb-6">ผู้เล่นตัดสินใจได้ยอดเยี่ยมมาก!</p>
+              
+              <div className="bg-slate-50 rounded-xl p-4 mb-6 space-y-3 text-lg font-medium text-slate-700 border border-slate-200">
+                <div className="flex justify-between"><span>เวลาที่ใช้ด่านนี้:</span> <span>{formatTime(levelSummary.time)}</span></div>
+                <div className="flex justify-between text-yellow-600"><span>โบนัสความเร็ว:</span> <span>+{levelSummary.bonus}</span></div>
+                <div className="flex justify-between font-bold text-indigo-600 text-xl border-t pt-3 border-slate-200"><span>คะแนนสะสมรวม:</span> <span>{score}</span></div>
+              </div>
+              <button onClick={nextStage} className="w-full bg-green-500 hover:bg-green-600 text-white font-bold py-4 rounded-xl shadow-lg transition-transform active:scale-95 text-xl">
+                เริ่มด่านต่อไป
+              </button>
+            </div>
+          )}
+
+          {/* --- GAME COMPLETED --- */}
+          {gameState === 'end_game' && (
+            <div className="mt-16 w-full max-w-lg bg-white rounded-2xl shadow-2xl p-8 text-center border-4 border-yellow-400 animate-in zoom-in-95 z-20">
+              <div className="text-6xl mb-4">🏆</div>
+              <h2 className="text-4xl font-bold text-yellow-600 mb-2">สุดยอดนักสืบไซเบอร์!</h2>
+              <p className="text-slate-600 mb-6 text-lg">คุณผ่านครบทั้ง 30 ด่าน ปกป้อง Cyber Town ได้สำเร็จ!</p>
+              <div className="bg-indigo-50 rounded-xl p-6 mb-6 font-bold text-indigo-800 text-3xl border-2 border-indigo-200">คะแนนสุทธิ: {score}</div>
+              <button onClick={() => window.location.reload()} className="w-full bg-blue-500 text-white font-bold py-4 rounded-xl shadow-lg">เล่นใหม่อีกครั้ง</button>
+            </div>
+          )}
+
+          {/* --- CHOICE MINIGAME --- */}
+          {gameState === 'choice_game' && currentConfig.type === 'choice' && (
+            <div className="mt-12 w-full max-w-4xl bg-slate-100 rounded-xl shadow-2xl overflow-hidden flex flex-col h-[75vh] md:h-[80vh] z-10 border-2 border-slate-300">
+              <div className="bg-purple-600 p-4 text-white text-center font-bold text-lg md:text-xl shadow-md">ภารกิจที่ {stage}: {currentConfig.task}</div>
+              <div className="flex-1 p-4 md:p-8 overflow-y-auto flex flex-col items-center">
+                <h3 className="text-xl md:text-2xl font-bold text-slate-700 mb-6 text-center bg-white p-4 md:p-6 rounded-xl shadow-sm border border-slate-200 w-full">
+                   คำถาม: {currentConfig.intro}
+                </h3>
+                <div className="grid md:grid-cols-1 gap-4 w-full max-w-2xl">
+                  {currentConfig.choices.map((choice, i) => (
+                    <button key={i} onClick={() => checkChoice(choice.isCorrect)} className="bg-white p-4 md:p-6 rounded-xl shadow hover:shadow-lg border-2 border-transparent hover:border-purple-400 text-left transition-all group flex gap-3 md:gap-4 items-center active:scale-95">
+                      <div className="bg-purple-100 text-purple-700 w-10 h-10 md:w-12 md:h-12 flex items-center justify-center rounded-full font-bold text-lg md:text-xl shrink-0">{i+1}</div>
+                      <div className="text-base md:text-lg font-medium text-slate-800">{choice.text}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* --- BROWSER MINIGAME --- */}
+          {gameState === 'browser' && currentConfig.type === 'search' && (
+            <div className="mt-12 w-full max-w-4xl bg-white rounded-xl shadow-2xl overflow-hidden flex flex-col h-[75vh] md:h-[80vh] border-2 border-slate-300 relative z-10 mb-8 md:mb-0">
+              <div className="bg-slate-200 p-2 md:p-3 flex items-center gap-2 border-b border-slate-300">
+                <div className="flex gap-1.5"><div className="w-3 h-3 rounded-full bg-red-400"/><div className="w-3 h-3 rounded-full bg-yellow-400"/><div className="w-3 h-3 rounded-full bg-green-400"/></div>
+                <div className="bg-white flex-1 mx-2 md:mx-4 rounded-md text-xs md:text-sm px-3 py-1.5 text-slate-500 flex items-center gap-2 font-mono shadow-inner truncate">
+                   <span>🔒</span> https://www.cyber-search.com/mission-{stage}
+                </div>
+                <button onClick={() => closeMiniGame(false)} className="text-slate-500 hover:text-red-500 font-bold px-2 text-xl">×</button>
+              </div>
+
+              <div className="flex-1 p-4 md:p-8 flex flex-col items-center bg-slate-50 overflow-y-auto allow-scroll">
+                <h1 className="text-3xl md:text-5xl font-bold mb-2 tracking-tighter mt-4">
+                  <span className="text-blue-500">C</span><span className="text-red-500">y</span><span className="text-yellow-500">b</span><span className="text-blue-500">e</span><span className="text-green-500">r</span><span className="text-red-500 ml-2">Search</span>
+                </h1>
+                
+                <div className="bg-indigo-50 border border-indigo-200 p-4 rounded-xl mb-6 w-full max-w-xl text-center shadow-sm">
+                  <h3 className="text-indigo-800 font-bold mb-2 flex justify-center items-center gap-2">
+                    <span>{currentConfig.emoji}</span> คำถามจาก {currentConfig.npcName}
+                  </h3>
+                  <p className="text-indigo-600 font-medium text-sm md:text-base">"{currentConfig.intro}"</p>
+                  <div className="mt-3 text-xs md:text-sm text-indigo-500 font-medium bg-white p-2 rounded-lg border border-indigo-100">
+                    💡 สามารถพิมพ์เป็นประโยคคำถาม หรือพิมพ์แค่ <b>คีย์เวิร์ดสั้นๆ</b> ก็ได้<br/>
+                    <span className="text-orange-500">(ถ้าใช้คีย์เวิร์ดสั้นๆ กระชับ จะได้คะแนนเยอะกว่านะ!)</span>
+                  </div>
+                </div>
+
+                <form onSubmit={handleSearch} className="w-full max-w-xl relative">
+                  <input type="text" className="w-full p-3 md:p-4 pl-10 md:pl-12 rounded-full border-2 border-slate-300 shadow-sm focus:border-blue-500 focus:outline-none text-base md:text-lg bg-white cursor-pointer"
+                    placeholder={useVirtualKeyboard ? "คลิกเพื่อพิมพ์ (ไม่ต้องใส่ฟันหนู)..." : "พิมพ์คำค้นหาหรือคำถาม..."} readOnly={useVirtualKeyboard}
+                    value={searchQuery} onClick={() => { if (useVirtualKeyboard) setKeyboardState({ isOpen: true, target: 'search' }) }} onChange={(e) => setSearchQuery(e.target.value)} />
+                  <Icon name="search" className="absolute left-4 top-3.5 md:top-4 text-slate-400 w-5 h-5" />
+                  
+                  <div className="flex justify-center mt-3 text-sm text-slate-500 font-medium">
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input type="checkbox" checked={useVirtualKeyboard} onChange={(e) => setUseVirtualKeyboard(e.target.checked)} className="w-4 h-4 cursor-pointer" />
+                      ใช้แป้นพิมพ์จำลองของเกม
+                    </label>
+                  </div>
+
+                  <div className="flex justify-center mt-4 md:mt-6">
+                    <button type="submit" className="bg-blue-100 hover:bg-blue-200 text-blue-800 font-bold px-6 py-2 rounded-md shadow-sm active:scale-95">ค้นหาข้อมูล</button>
+                  </div>
+                </form>
+
+                {searchResult && (
+                  <div className={`mt-6 p-4 md:p-6 rounded-xl w-full max-w-xl shadow-lg border-l-8 animate-in slide-in-from-bottom-4 ${searchResult.status === 'success' ? 'bg-green-50 border-green-500' : searchResult.status === 'warning' ? 'bg-yellow-50 border-yellow-500' : 'bg-red-50 border-red-500'}`}>
+                    <div className="flex items-start gap-3 md:gap-4 mb-4">
+                      {searchResult.status === 'success' && <Icon name="checkCircle2" className="text-green-500 shrink-0 w-6 h-6 md:w-8 md:h-8" />}
+                      {searchResult.status === 'warning' && <Icon name="alertCircle" className="text-yellow-600 shrink-0 w-6 h-6 md:w-8 md:h-8" />}
+                      {searchResult.status === 'error' && <Icon name="alertCircle" className="text-red-500 shrink-0 w-6 h-6 md:w-8 md:h-8" />}
+                      <div><h3 className={`font-bold text-base md:text-lg ${searchResult.status === 'success' ? 'text-green-700' : searchResult.status === 'warning' ? 'text-yellow-700' : 'text-red-700'}`}>{searchResult.msg}</h3></div>
+                    </div>
+                    
+                    {/* แสดงผลลัพธ์ข้อมูลความรู้ */}
+                    {(searchResult.status === 'success' || searchResult.status === 'warning') && searchResult.data && (
+                      <div className="bg-white p-4 rounded-lg shadow-inner border border-slate-200 mb-4 animate-in fade-in">
+                        <h4 className="text-xs text-slate-400 uppercase font-bold tracking-wider mb-1">ผลการค้นหาข้อมูล</h4>
+                        <p className="text-slate-800 font-bold text-lg">{searchResult.data}</p>
+                      </div>
+                    )}
+
+                    {(searchResult.status === 'success' || searchResult.status === 'warning') && (
+                      <button onClick={() => closeMiniGame(true, searchResult.score)} className="w-full bg-green-500 hover:bg-green-600 text-white font-bold py-3 rounded-lg shadow-md active:scale-95 text-lg flex items-center justify-center gap-2">
+                        <Icon name="checkCircle2" className="w-6 h-6" /> สำเร็จภารกิจ นำไปส่ง NPC
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+          {renderKeyboard()}
+        </div>
+      );
+    }
+
+    // --- ฟังก์ชัน formatTime ---
+    const formatTime = (seconds) => {
+      const m = Math.floor(seconds / 60).toString().padStart(2, '0');
+      const s = (seconds % 60).toString().padStart(2, '0');
+      return `${m}:${s}`;
+    };
+
+    const container = document.getElementById('root');
+    const root = ReactDOM.createRoot(container);
+    root.render(<App />);
+  </script>
+</body>
+</html>
